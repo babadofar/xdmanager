@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>minilogue xd manager</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>minilogue xd <span>manager</span></h1>
+  <div class="group" id="conn">
+    <select id="inPort" title="MIDI input"></select>
+    <select id="outPort" title="MIDI output"></select>
+    <select id="channel" title="Global MIDI channel"></select>
+    <button id="btnConnect">Connect</button>
+    <button id="btnDemo" title="Use a simulated synth (no hardware)">Demo</button>
+    <span id="connStatus" class="status off">offline</span>
+  </div>
+  <div class="group">
+    <button id="btnPull" title="Read all 500 programs from the synth">Pull all</button>
+    <button id="btnExportLib" title="Save all 500 slots as a KORG Sound Librarian .mnlgxdlib file">Save .mnlgxdlib</button>
+    <button id="btnPush" class="primary" title="Write changed slots to the synth">Push</button>
+  </div>
+  <div class="group">
+    <button id="btnUndo" title="Undo (⌘Z)">↶</button>
+    <button id="btnRedo" title="Redo (⇧⌘Z)">↷</button>
+  </div>
+  <div class="group">
+    <label>Drop:</label>
+    <div class="seg" id="dropMode">
+      <button data-mode="swap" class="on" title="Exchange the two slots">Swap</button>
+      <button data-mode="move" title="Insert here and shift the slots in between (or hold ⌥)">Insert</button>
+      <button data-mode="copy" title="Duplicate into the target slot (or hold ⇧)">Copy</button>
+    </div>
+  </div>
+  <input id="filter" type="search" placeholder="Filter names…">
+</header>
+
+<div id="progress" hidden><div id="bar"></div><span id="progText"></span></div>
+<div id="toast" hidden></div>
+
+<main>
+  <section id="grid"></section>
+  <aside id="panel">
+    <div id="noSel">Click a slot to select it.<br><br>
+      <b>Tips</b><br>
+      Drag a slot onto another to swap/insert/copy.<br>
+      ⌘-click / ⇧-click to select several, then drag to move them as a block.<br>
+      Double-click a name to rename it.<br>
+      Space plays the selected slot on the synth (it won't be saved there).<br>
+      Changes stay on this computer until you press <b>Push</b>.
+    </div>
+    <div id="sel" hidden>
+      <div class="slotnum" id="selNum"></div>
+      <input id="selName" maxlength="12">
+      <div id="selFlags"></div>
+      <div class="btns">
+        <button id="btnAudition">▶ Audition</button>
+        <button id="btnRevert">Revert</button>
+        <button id="btnExport">Export .syx</button>
+        <button id="btnExportProg">Export .mnlgxdprog</button>
+        <label class="filebtn" title="A .syx, .mnlgxdprog, .mnlgxdlib or .mnlgxdpreset file. Multi-program files fill consecutive slots from here.">Import…<input type="file" id="importFile" accept=".syx,.mnlgxdprog,.mnlgxdlib,.mnlgxdpreset" hidden></label>
+      </div>
+      <div class="moveTo">
+        <label>Move to slot <input id="moveTarget" type="number" min="1" max="500"></label>
+        <button id="btnMoveTo">Go</button>
+      </div>
+    </div>
+  </aside>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

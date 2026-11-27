@@ -12,9 +12,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import sysex
-from .device import DeviceError, FakeSynth, MidoTransport, Synth, list_ports
+from .device import DeviceError, FakeSynth, RtMidiTransport, Synth, list_ports
 from .library import Library
+from . import osc, params, sound
 from .files import programs_from_file, write_librarian
+from .program import Program
+from .sound import init_program
 
 STATIC = Path(__file__).parent / "static"
 
@@ -50,6 +53,31 @@ class RenameReq(BaseModel):
     name: str
 
 
+class EditorLoadReq(BaseModel):
+    slot: int | None = None
+    template: str | None = None
+    from_synth: bool = False
+
+
+class EditorSetReq(BaseModel):
+    values: dict[str, int] = {}
+    name: str | None = None
+
+
+class AmountReq(BaseModel):
+    amount: float = 0.15
+    fx: bool = False
+
+
+class MorphReq(BaseModel):
+    slot: int
+    t: float
+
+
+class OscReq(BaseModel):
+    design: dict
+
+
 class Job:
     def __init__(self) -> None:
         self.name: str | None = None
@@ -71,6 +99,15 @@ class State:
         self.port_info: dict | None = None
         self.job = Job()
         self.lock = threading.RLock()
+        # Patch editor: the program being edited, what it was loaded from,
+        # and a short history for "back" after randomise/mutate.
+        self.editor: Program = init_program()
+        self.editor_base: Program = self.editor.copy()
+        self.editor_source: str = "Init"
+        self.editor_history: list[Program] = []
+        # Custom oscillator designs and their Docker builds.
+        self.osc_store = osc.Store(self.lib.home / "oscillators")
+        self.osc_builder = osc.Builder(self.osc_store)
 
 
 def create_app(home: Path | None = None) -> FastAPI:
@@ -156,7 +193,7 @@ def create_app(home: Path | None = None) -> FastAPI:
                 st.synth.close()
                 st.synth = None
             try:
-                t = FakeSynth() if req.demo else MidoTransport(req.input, req.output)
+                t = FakeSynth() if req.demo else RtMidiTransport(req.input, req.output)
             except DeviceError as e:
                 st.port_info = None
                 raise HTTPException(404, str(e))
@@ -307,6 +344,174 @@ def create_app(home: Path | None = None) -> FastAPI:
         res = mutate(st.lib.put_many, slot, progs)
         res["imported"] = len(progs)
         return res
+
+    # ---- patch editor -----------------------------------------------------
+    def editor_state(audition_error: str | None = None) -> dict:
+        e = st.editor
+        return {"name": e.name, "values": params.read_all(e.data), "source": st.editor_source,
+                "canBack": bool(st.editor_history), "auditionError": audition_error}
+
+    def editor_update(new: Program, history: bool = True) -> dict:
+        if history:
+            st.editor_history.append(st.editor.copy())
+            del st.editor_history[:-50]
+        st.editor = new
+        err = None
+        if st.synth is not None and not st.job.running:
+            try:
+                st.synth.audition(new)
+            except DeviceError as ex:
+                err = str(ex)
+        return editor_state(err)
+
+    @app.get("/api/params")
+    def param_schema():
+        return {"groups": params.GROUPS, "params": [p.as_dict() for p in params.PARAMS],
+                "templates": list(sound.TEMPLATES)}
+
+    @app.get("/api/editor")
+    def editor_get():
+        return editor_state()
+
+    @app.post("/api/editor/load")
+    def editor_load(r: EditorLoadReq):
+        with st.lock:
+            if r.from_synth:
+                prog = require_synth().read_current()
+                src = "synth edit buffer"
+            elif r.template is not None:
+                try:
+                    prog = sound.from_template(r.template)
+                except KeyError as ex:
+                    raise HTTPException(404, str(ex))
+                src = f"template: {r.template}"
+            elif r.slot is not None and 0 <= r.slot < sysex.NUM_PROGRAMS and st.lib.slots[r.slot]:
+                prog = st.lib.slots[r.slot].copy()
+                src = f"slot {r.slot + 1}"
+            else:
+                raise HTTPException(400, "nothing to load")
+            st.editor_base = prog.copy()
+            st.editor_source = src
+            return editor_update(prog)
+
+    @app.post("/api/editor/set")
+    def editor_set(r: EditorSetReq):
+        with st.lock:
+            new = st.editor.copy()
+            try:
+                params.write(new.data, r.values)
+            except (KeyError, ValueError) as ex:
+                raise HTTPException(400, str(ex))
+            if r.name is not None:
+                new.name = r.name
+            # Knob drags send many small updates; don't flood the history.
+            return editor_update(new, history=False)
+
+    @app.post("/api/editor/checkpoint")
+    def editor_checkpoint():
+        with st.lock:
+            st.editor_history.append(st.editor.copy())
+            return editor_state()
+
+    @app.post("/api/editor/randomize")
+    def editor_randomize(r: AmountReq):
+        with st.lock:
+            return editor_update(sound.randomize(st.editor, include_fx=r.fx))
+
+    @app.post("/api/editor/mutate")
+    def editor_mutate(r: AmountReq):
+        with st.lock:
+            return editor_update(sound.mutate(st.editor, max(0.01, min(1.0, r.amount))))
+
+    @app.post("/api/editor/morph")
+    def editor_morph(r: MorphReq):
+        with st.lock:
+            other = st.lib.slots[r.slot] if 0 <= r.slot < sysex.NUM_PROGRAMS else None
+            if other is None:
+                raise HTTPException(400, "empty slot")
+            new = sound.morph(st.editor_base, other, max(0.0, min(1.0, r.t)))
+            new.name = st.editor.name
+            return editor_update(new, history=False)
+
+    @app.post("/api/editor/back")
+    def editor_back():
+        with st.lock:
+            if not st.editor_history:
+                raise HTTPException(400, "nothing to go back to")
+            st.editor = st.editor_history.pop()
+            return editor_update(st.editor, history=False)
+
+    @app.post("/api/editor/audition")
+    def editor_audition():
+        with st.lock:
+            require_synth()
+            return editor_update(st.editor, history=False)
+
+    @app.post("/api/editor/save")
+    def editor_save(r: SlotReq):
+        res = mutate(st.lib.put, r.slot, st.editor)
+        with st.lock:
+            st.editor_base = st.editor.copy()
+            st.editor_source = f"slot {r.slot + 1}"
+        return res
+
+    # ---- custom oscillators ----------------------------------------------
+    @app.get("/api/osc/info")
+    def osc_info():
+        return {"waveLen": osc.WAVE_LEN, "levels": osc.LEVELS, "maxHarm": osc.MAX_HARM,
+                "minWaves": osc.MIN_WAVES, "maxWaves": osc.MAX_WAVES, "nameMax": osc.NAME_MAX,
+                "params": osc.PARAMS, "warpTypes": osc.WARP_TYPES,
+                "designs": st.osc_store.list()}
+
+    @app.get("/api/osc/design/{name}")
+    def osc_load(name: str):
+        try:
+            return st.osc_store.load(name)
+        except KeyError:
+            raise HTTPException(404, f"no oscillator called {name!r}")
+
+    @app.post("/api/osc/save")
+    def osc_save(r: OscReq):
+        try:
+            d = st.osc_store.save(r.design)
+        except ValueError as ex:
+            raise HTTPException(400, str(ex))
+        return {"name": d["name"], "designs": st.osc_store.list()}
+
+    @app.delete("/api/osc/design/{name}")
+    def osc_delete(name: str):
+        st.osc_store.delete(name)
+        return {"designs": st.osc_store.list()}
+
+    @app.post("/api/osc/source")
+    def osc_source(r: OscReq):
+        try:
+            body = osc.source_zip(r.design)
+            name = osc.slug(osc.validate(r.design)["name"])
+        except ValueError as ex:
+            raise HTTPException(400, str(ex))
+        return _download(body, f"{name}_source.zip")
+
+    @app.post("/api/osc/build")
+    def osc_build(r: OscReq):
+        try:
+            st.osc_builder.start(r.design)
+        except ValueError as ex:
+            raise HTTPException(400, str(ex))
+        except RuntimeError as ex:
+            raise HTTPException(409, str(ex))
+        return st.osc_builder.status()
+
+    @app.get("/api/osc/build")
+    def osc_build_status():
+        return st.osc_builder.status()
+
+    @app.get("/api/osc/unit/{name}")
+    def osc_unit(name: str):
+        p = st.osc_store.unit_path(name)
+        if not p.exists():
+            raise HTTPException(404, "not built yet")
+        return _download(p.read_bytes(), p.name)
 
     app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
     return app

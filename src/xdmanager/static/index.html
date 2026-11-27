@@ -8,6 +8,11 @@
 <body>
 <header>
   <h1>minilogue xd <span>manager</span></h1>
+  <div class="seg" id="tabs">
+    <button data-tab="library" class="on">Library</button>
+    <button data-tab="editor">Editor</button>
+    <button data-tab="osc">Oscillators</button>
+  </div>
   <div class="group" id="conn">
     <select id="inPort" title="MIDI input"></select>
     <select id="outPort" title="MIDI output"></select>
@@ -39,7 +44,7 @@
 <div id="progress" hidden><div id="bar"></div><span id="progText"></span></div>
 <div id="toast" hidden></div>
 
-<main>
+<main id="libraryView">
   <section id="grid"></section>
   <aside id="panel">
     <div id="noSel">Click a slot to select it.<br><br>
@@ -55,6 +60,7 @@
       <input id="selName" maxlength="12">
       <div id="selFlags"></div>
       <div class="btns">
+        <button id="btnEdit" class="primary">✎ Edit patch</button>
         <button id="btnAudition">▶ Audition</button>
         <button id="btnRevert">Revert</button>
         <button id="btnExport">Export .syx</button>
@@ -68,6 +74,94 @@
     </div>
   </aside>
 </main>
+<section id="editorView" hidden>
+  <div id="edBar">
+    <input id="edName" maxlength="12" title="Patch name (12 chars)">
+    <span id="edSource"></span>
+    <span class="sep"></span>
+    <label>New:
+      <select id="edTemplate"><option value="">template…</option></select>
+    </label>
+    <button id="edFromSynth" title="Grab the sound currently on the synth (including knob tweaks you made there)">⇣ From synth</button>
+    <span class="sep"></span>
+    <button id="edRandom" title="Random sound (effects untouched)">🎲 Random</button>
+    <button id="edRandomFx" title="Random sound including effects">🎲 +FX</button>
+    <button id="edMutate" title="Nudge the current sound">Mutate</button>
+    <input id="edAmount" type="range" min="2" max="50" value="15" title="Mutation amount">
+    <span id="edAmountVal">15%</span>
+    <button id="edBack" title="Undo the last random/mutate/load">↶ Back</button>
+    <span class="sep"></span>
+    <label>Morph with slot <input id="edMorphSlot" type="number" min="1" max="500"></label>
+    <input id="edMorph" type="range" min="0" max="100" value="0" title="0 = loaded patch, 100 = other slot">
+    <span class="sep"></span>
+    <label>Save to slot <input id="edSaveSlot" type="number" min="1" max="500"></label>
+    <button id="edSave" class="primary">Save</button>
+    <span id="edLive" class="status off" title="Edits are played on the synth's edit buffer as you make them">not live</span>
+  </div>
+  <div id="edGroups"></div>
+</section>
+<section id="oscView" hidden>
+  <div id="oscBar">
+    <input id="oscName" maxlength="12" placeholder="Osc name" title="Name shown on the synth (12 chars)">
+    <label>Open <select id="oscDesigns"><option value="">saved…</option></select></label>
+    <button id="oscSave" title="Save this design in ~/.xdmanager/oscillators">Save</button>
+    <button id="oscDelete" title="Delete the saved design">Delete</button>
+    <span class="sep"></span>
+    <label>New from <select id="oscPreset"><option value="">wavetable…</option></select></label>
+    <button id="oscUndo" title="Undo (⌘Z)">↶</button>
+    <button id="oscRedo" title="Redo (⇧⌘Z)">↷</button>
+    <span class="sep"></span>
+    <button id="oscBuild" class="primary" title="Compile with KORG's logue SDK (Docker)">⚙ Build .mnlgxdunit</button>
+    <button id="oscDownload" disabled title="Download the compiled unit">⇣ Unit</button>
+    <button id="oscSource" title="Download the generated C project to build yourself">⇣ C source</button>
+  </div>
+  <div id="oscMain">
+    <div id="oscLeft">
+      <div id="oscStrip"></div>
+      <div class="oscHint">Shape knob morphs left → right through these waves. Click one to edit it.</div>
+      <div class="oscCard">
+        <div class="oscCardHead">
+          <h3 id="oscWaveTitle">Wave 1</h3>
+          <select id="oscGen"><option value="">Replace with…</option></select>
+          <div class="oscTools">
+            <button data-op="normalize" title="Scale to full level">Normalize</button>
+            <button data-op="smooth" title="Soften sharp corners">Smooth</button>
+            <button data-op="invert" title="Flip upside down">Invert</button>
+            <button data-op="reverse" title="Play backwards">Reverse</button>
+            <button data-op="odd" title="Keep only odd harmonics (hollow, square-ish)">Odd only</button>
+            <button data-op="blend" title="Make this wave halfway between its neighbours">Blend</button>
+            <button data-op="copy">Copy</button>
+            <button data-op="paste">Paste</button>
+            <span class="sep"></span>
+            <button data-op="left" title="Move earlier">◀</button>
+            <button data-op="right" title="Move later">▶</button>
+            <button data-op="dup" title="Insert a copy after this wave">+ Dup</button>
+            <button data-op="del" title="Remove this wave">✕</button>
+          </div>
+        </div>
+        <canvas id="oscWave" width="760" height="260" title="Draw with the mouse"></canvas>
+        <div class="oscLabel">Harmonics — drag bars to change the level of each overtone</div>
+        <canvas id="oscHarm" width="760" height="120"></canvas>
+      </div>
+    </div>
+    <div id="oscRight">
+      <div class="oscCard">
+        <h3>Preview <span id="oscAudio" class="status off">audio off</span></h3>
+        <canvas id="oscScope" width="300" height="130"></canvas>
+        <div id="oscCtl"></div>
+        <div id="oscKeys"></div>
+        <div class="oscHint">Play with the mouse or the keyboard: A W S E D F T G Y H U J K · Z / X = octave</div>
+      </div>
+      <div class="oscCard">
+        <h3>Build</h3>
+        <div id="oscBuildInfo" class="oscHint"></div>
+        <pre id="oscLog"></pre>
+      </div>
+    </div>
+  </div>
+</section>
 <script src="app.js"></script>
+<script src="editor.js"></script>
+<script src="osc.js"></script>
 </body>
 </html>

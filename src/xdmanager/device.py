@@ -1,4 +1,4 @@
-"""Talking to a minilogue xd over MIDI (via mido / python-rtmidi).
+"""Talking to a minilogue xd over MIDI (via python-rtmidi).
 
 ``Synth`` is the real thing; ``FakeSynth`` emulates the SysEx behaviour in
 memory so the rest of the app can be developed and tested without hardware.
@@ -32,9 +32,14 @@ class Transport(Protocol):
 # --------------------------------------------------------------------------
 
 def list_ports() -> dict[str, list[str]]:
-    import mido
+    import rtmidi
 
-    return {"inputs": mido.get_input_names(), "outputs": mido.get_output_names()}
+    mi, mo = rtmidi.MidiIn(), rtmidi.MidiOut()
+    try:
+        return {"inputs": mi.get_ports(), "outputs": mo.get_ports()}
+    finally:
+        mi.delete()
+        mo.delete()
 
 
 def _pick(names: list[str], prefer: tuple[str, ...]) -> str | None:
@@ -46,33 +51,53 @@ def _pick(names: list[str], prefer: tuple[str, ...]) -> str | None:
     return xd[0] if xd else None
 
 
-class MidoTransport:
+class RtMidiTransport:
+    """Direct python-rtmidi transport.
+
+    mido is deliberately not used here: on macOS, with the xd streaming MIDI
+    clock, mido's input callback silently dropped ~10% of program dumps in
+    testing, while raw rtmidi delivered every one.
+    """
+
     def __init__(self, in_name: str | None = None, out_name: str | None = None):
-        import mido
+        import rtmidi
 
         ports = list_ports()
-        # On USB the xd exposes several ports; SysEx goes through the
-        # "SOUND"/main port for output and "KBD/KNOB" for input. Fall back to
-        # whatever contains "minilogue xd".
+        # On USB the xd exposes two port pairs; SysEx goes out to "SOUND" and
+        # comes back on "KBD/KNOB" (the others are the DIN MIDI jacks).
         in_name = in_name or _pick(ports["inputs"], ("kbd", "knob"))
         out_name = out_name or _pick(ports["outputs"], ("sound",))
-        if not in_name or not out_name:
+        if in_name not in ports["inputs"] or out_name not in ports["outputs"]:
             raise DeviceError(f"minilogue xd not found. Ports: {ports}")
         self.in_name, self.out_name = in_name, out_name
         self._q: queue.Queue[sysex.Reply] = queue.Queue()
-        self._out = mido.open_output(out_name)
-        self._in = mido.open_input(in_name, callback=self._on_msg)
+        self._buf = bytearray()  # reassembly, in case a dump arrives in pieces
+        self._in = rtmidi.MidiIn(queue_size_limit=4096)
+        self._out = rtmidi.MidiOut()
+        # Receive SysEx; ignore clock and active sensing (the xd streams clock).
+        self._in.ignore_types(sysex=False, timing=True, active_sense=True)
+        self._in.open_port(ports["inputs"].index(in_name))
+        self._out.open_port(ports["outputs"].index(out_name))
+        self._in.set_callback(self._on_msg)
 
-    def _on_msg(self, msg) -> None:
-        if msg.type == "sysex":
-            r = sysex.parse(msg.data)
+    def _on_msg(self, event, _data=None) -> None:
+        msg = event[0]
+        if not msg:
+            return
+        if msg[0] == 0xF0:
+            self._buf = bytearray(msg)
+        elif self._buf and msg[0] < 0x80:
+            self._buf.extend(msg)  # continuation chunk
+        else:
+            return
+        if self._buf[-1] == 0xF7:
+            r = sysex.parse(bytes(self._buf))
+            self._buf = bytearray()
             if r is not None:
                 self._q.put(r)
 
     def send(self, body: list[int]) -> None:
-        import mido
-
-        self._out.send(mido.Message("sysex", data=body))
+        self._out.send_message([0xF0, *body, 0xF7])
 
     def receive(self, timeout: float) -> sysex.Reply | None:
         try:
@@ -85,8 +110,11 @@ class MidoTransport:
             self._q.get_nowait()
 
     def close(self) -> None:
-        self._in.close()
-        self._out.close()
+        self._in.cancel_callback()
+        self._in.close_port()
+        self._out.close_port()
+        self._in.delete()
+        self._out.delete()
 
 
 # --------------------------------------------------------------------------
@@ -186,14 +214,23 @@ class Synth:
         if drain:
             drain()
 
-    def read_program(self, num: int) -> Program:
+    def read_program(self, num: int, retries: int = 2) -> Program:
         with self._lock:
-            self._drain()
-            self.t.send(sysex.request_program(num, self.channel))
-            r = self._wait({sysex.PROGRAM_DUMP})
-            if r.program != num:
-                raise DeviceError(f"asked for program {num}, got {r.program}")
-            return Program(r.data)
+            for attempt in range(retries + 1):
+                self._drain()
+                self.t.send(sysex.request_program(num, self.channel))
+                try:
+                    r = self._wait({sysex.PROGRAM_DUMP})
+                except DeviceError:
+                    if attempt == retries:
+                        raise DeviceError(
+                            f"no reply for program {num + 1} after {retries + 1} tries. "
+                            "Check the MIDI channel matches the synth's Global 'MIDI Ch' "
+                            "and that MIDI Route is USB.") from None
+                    continue
+                if r.program == num:
+                    return Program(r.data)
+            raise DeviceError(f"asked for program {num + 1}, got {r.program + 1}")
 
     def read_current(self) -> Program:
         with self._lock:

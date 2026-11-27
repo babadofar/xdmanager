@@ -4,7 +4,7 @@ Reference: KORG "minilogue xd MIDI Implementation" rev 1.01 (2020-02-10).
 
 All messages share the header ``F0 42 3g 00 01 51`` where ``g`` is the
 global MIDI channel (0-15). Byte lists here exclude the leading F0 and the
-trailing F7 unless stated otherwise (mido strips them for us).
+trailing F7 unless stated otherwise (the transport adds them).
 """
 
 from __future__ import annotations

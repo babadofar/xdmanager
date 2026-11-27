@@ -127,6 +127,7 @@ function renderPanel() {
   $("btnRevert").disabled = !s || !s.changed;
   $("btnExport").disabled = !s;
   $("btnExportProg").disabled = !s;
+  $("btnEdit").disabled = !s;
 }
 
 // ---------------------------------------------------------------- drag & drop
@@ -288,6 +289,7 @@ function wire() {
 
   document.addEventListener("keydown", (e) => {
     if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+    if (!$("oscView").hidden) return;  // the oscillator tab uses the keyboard to play notes
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); act(e.shiftKey ? "redo" : "undo", {}); return; }
     const i = single();
